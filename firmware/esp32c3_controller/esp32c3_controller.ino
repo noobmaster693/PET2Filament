@@ -15,7 +15,7 @@ constexpr uint8_t HEATER_PWM = 10;
 constexpr uint8_t ENC_A = 0, ENC_B = 1, ENC_SW = 4;
 constexpr uint8_t SDA_PIN = 5, SCL_PIN = 6;
 constexpr uint8_t ADS_ADDR = 0x48; // ADS1115 ADDR connected to ground.
-constexpr uint8_t NTC_CHANNEL = 0, SUPPLY_CHANNEL = 1, POT_CHANNEL = 2;
+constexpr uint8_t NTC_CHANNEL = 0, SUPPLY_CHANNEL = 1;
 constexpr uint32_t MOTOR_HZ = 500, HEATER_HZ = 1000;
 constexpr uint8_t PWM_BITS = 8;
 constexpr int ENCODER_EDGES_PER_STEP = 2;
@@ -29,19 +29,23 @@ constexpr double NTC_R_NOM = 100000.0;
 constexpr double NTC_T_NOM_K = 298.15;
 constexpr double KP = 24.27, KI = 1.50, KD = 97.83;
 constexpr int SMOOTHING_FACTOR = 5;
-constexpr uint32_t TEMP_PERIOD_MS = 200, MOTOR_PERIOD_MS = 100;
+constexpr uint32_t TEMP_PERIOD_MS = 200;
+constexpr uint32_t LONG_PRESS_MS = 600;
+constexpr int SPEED_STEP_PERCENT = 1;
 constexpr uint32_t DISPLAY_PERIOD_MS = 400;
 constexpr uint32_t TEMP_STALE_MS = 600;
 
 OBDISP oled = {};
 bool motorPwmOK = false, heaterPwmOK = false, displayOK = false;
 bool fault = false, haveTemp = false, heaterOn = false, pOnM = false;
-bool motorArmed = false;
+bool motorOn = false;
+bool editTemperature = true;
+int motorTargetPercent = 0;
 const char *faultReason = "";
 double curTemp = 0, setTemp = 0, pwmOut = 0, smoothTemp = 0;
 double rawTemp = 0, supplyV = 0, ntcV = 0, ntcResistance = 0;
 uint8_t motorDuty = 0;
-uint32_t lastTemp = 0, lastMotor = 0, lastDisplay = 0, lastPrint = 0;
+uint32_t lastTemp = 0, lastDisplay = 0, lastPrint = 0;
 uint32_t lastGoodTemp = 0;
 PID pid(&curTemp, &pwmOut, &setTemp, KP, KI, KD, P_ON_E, DIRECT);
 
@@ -125,12 +129,12 @@ void motorOff() {
   if (motorPwmOK) ledcWrite(MOTOR_PWM, 0);
   else digitalWrite(MOTOR_PWM, LOW);
   motorDuty = 0;
+  motorOn = false;
 }
 
 void latchFault(const char *reason) {
   heaterOff();
   motorOff();
-  motorArmed = false;
   haveTemp = false;
   if (!fault) {
     faultReason = reason;
@@ -177,32 +181,38 @@ void serviceHeater() {
 }
 
 void serviceMotor() {
-  double potV = 0;
-  if (!adcVoltage(POT_CHANNEL, potV) || supplyV < 2.9 ||
-      potV < -0.003 || potV > supplyV + 0.05) {
-    latchFault("Motor ADC");
-    return;
-  }
-  double fraction = constrain(potV / supplyV, 0.0, 1.0);
-  // Zero-speed deadband and zero-position arming at boot.
-  if (fraction <= 0.02) {
-    motorArmed = true;
+  if (!motorOn || motorTargetPercent == 0) {
     motorOff();
     return;
   }
-  if (!motorArmed) return;
-  motorDuty = uint8_t(lround(fraction * 255.0));
-  if (!ledcWrite(MOTOR_PWM, motorDuty)) latchFault("Motor PWM");
+  const uint8_t requested = uint8_t((motorTargetPercent * 255 + 50) / 100);
+  if (requested == motorDuty) return;
+  if (!ledcWrite(MOTOR_PWM, requested)) {
+    latchFault("Motor PWM");
+    return;
+  }
+  motorDuty = requested;
 }
 
 void serviceControls(uint32_t now) {
   const int32_t steps = takeEncoderSteps();
-  if (steps)
-    setTemp = constrain((long)setTemp - long(steps) * 5L, 0L, (long)MAX_TEMP_C - 5L);
+  if (steps) {
+    if (editTemperature) {
+      setTemp = constrain((long)setTemp - long(steps) * 5L, 0L,
+                          (long)MAX_TEMP_C - 5L);
+      if (setTemp <= 0 && heaterOn) heaterOff();
+    } else {
+      motorTargetPercent = int(constrain((long)motorTargetPercent -
+          long(steps) * SPEED_STEP_PERCENT, 0L, 100L));
+      if (motorTargetPercent == 0 && motorOn) motorOff();
+    }
+  }
 
-  // Debounced click on release, same on/off function as the old encoder.
-  static bool rawPrevious = HIGH, stable = HIGH, pressed = false;
-  static uint32_t changed = 0;
+  // Short click selects the parameter. Hold >=600 ms to toggle its output.
+  // Initialize from physical switch state: a held button at boot cannot start anything.
+  static bool rawPrevious = digitalRead(ENC_SW);
+  static bool stable = rawPrevious, pressed = false;
+  static uint32_t changed = 0, pressedAt = 0;
   const bool raw = digitalRead(ENC_SW);
   if (raw != rawPrevious) {
     rawPrevious = raw;
@@ -210,14 +220,19 @@ void serviceControls(uint32_t now) {
   }
   if (raw != stable && now - changed >= 25) {
     stable = raw;
-    if (stable == LOW) pressed = true;
-    else if (pressed) {
+    if (stable == LOW) {
+      pressed = true;
+      pressedAt = now;
+    } else if (pressed) {
       pressed = false;
-      if (heaterOn) {
-        heaterOff();
-        setTemp = 0;
-      } else if (HEATER_COMMISSIONED && haveTemp && setTemp > 0) {
-        heaterOn = true;
+      if (now - pressedAt < LONG_PRESS_MS) {
+        editTemperature = !editTemperature;
+      } else if (editTemperature) {
+        if (heaterOn) heaterOff();
+        else if (HEATER_COMMISSIONED && haveTemp && setTemp > 0) heaterOn = true;
+      } else {
+        if (motorOn) motorOff();
+        else if (motorTargetPercent > 0) motorOn = true;
       }
     }
   }
@@ -235,12 +250,14 @@ void refreshDisplay() {
   if (haveTemp) snprintf(msg, sizeof(msg), "Hotend: %d C", int(curTemp));
   else snprintf(msg, sizeof(msg), "Hotend: --");
   writeLine(0, msg);
-  snprintf(msg, sizeof(msg), "Target: %d C", int(setTemp));
+  snprintf(msg, sizeof(msg), "%cTgt:%3dC %s", editTemperature ? '>' : ' ',
+           int(setTemp), heaterOn ? "ON" : "OFF");
   writeLine(2, msg);
-  snprintf(msg, sizeof(msg), "Motor: %u%%", unsigned(motorDuty) * 100 / 255);
+  snprintf(msg, sizeof(msg), "%cSpd:%3d%% %s", !editTemperature ? '>' : ' ',
+           motorTargetPercent, motorOn ? "ON" : "OFF");
   writeLine(4, msg);
-  writeLine(6, fault ? "FAULT - reset" : !HEATER_COMMISSIONED ? "Heater locked" :
-            !motorArmed ? "Set pot to zero" : heaterOn ? "Heating" : "Heater off");
+  writeLine(6, fault ? "FAULT - reset" :
+      (editTemperature && !HEATER_COMMISSIONED) ? "Heater locked" : "Hold: start/stop");
 }
 
 void setup() {
@@ -288,14 +305,9 @@ void loop() {
       if (!readTemperature()) latchFault("NTC or ADC");
       else serviceHeater();
     }
-    if (!fault && now - lastMotor >= MOTOR_PERIOD_MS) {
-      lastMotor = now;
-      serviceMotor();
-    }
     if (!fault) {
       serviceControls(now);
-      // A zero target or off click must not wait for the next PID sample.
-      if (setTemp <= 0 && heaterOn) heaterOff();
+      serviceMotor();
     }
   }
   if (now - lastDisplay >= DISPLAY_PERIOD_MS) {
@@ -304,9 +316,9 @@ void loop() {
   }
   if (now - lastPrint >= 1000) {
     lastPrint = now;
-    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC=%.4f V rail=%.4f V target=%.0f motor=%u heater=%u fault=%s\n",
+    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC=%.4f V rail=%.4f V target=%.0f speed=%d%% motor=%u heater=%u fault=%s\n",
                   rawTemp, curTemp, ntcResistance, ntcV, supplyV, setTemp,
-                  unsigned(motorDuty), unsigned(pwmOut), fault ? faultReason : "none");
+                  motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), fault ? faultReason : "none");
   }
   delay(1); // Yield to FreeRTOS; the control schedule has no 200 ms delay.
 }
