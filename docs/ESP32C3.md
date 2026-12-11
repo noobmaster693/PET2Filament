@@ -6,9 +6,9 @@
 
 | ESP32-C3 | Connection |
 |---|---|
-| GPIO3 | Motor low-side MOSFET driver PWM, 500 Hz |
+| GPIO7 | Motor low-side MOSFET driver PWM, 500 Hz |
 | GPIO10 | Heater low-side MOSFET driver PWM, 1 kHz |
-| GPIO7 | KY-040 encoder CLK |
+| GPIO3 | KY-040 encoder CLK |
 | GPIO1 | KY-040 encoder DT |
 | GPIO4 | KY-040 encoder switch |
 | GPIO5 | I2C SDA |
@@ -31,7 +31,7 @@ GPIO20 ---- 10 kOhm ----+---- NTC ---- GPIO21
                       GPIO0
 ```
 
-Neither end of this divider is permanently tied to 3V3 or ground. Firmware alternates which GPIO supplies HIGH and which supplies LOW, samples both polarities and uses the smaller calibrated voltage (always below half of the excitation voltage for an intact divider). This avoids the 2.5 V calibrated ADC range limit when cold and retains sensitivity when hot. Both excitation pins are driven low between measurements. The encoder CLK moves to GPIO7 to free GPIO0 for ADC1. Do not connect any other load to GPIO20/21; GPIO21 can emit boot UART activity.
+Neither end of this divider is permanently tied to 3V3 or ground. Firmware alternates which GPIO supplies HIGH and which supplies LOW, samples both polarities and uses the smaller calibrated voltage (always below half of the excitation voltage for an intact divider). This avoids the 2.5 V calibrated ADC range limit when cold and retains sensitivity when hot. Both excitation pins are driven low between measurements. The encoder CLK moves to GPIO3 to free GPIO0 for ADC1. Do not connect any other load to GPIO20/21; GPIO21 can emit boot UART activity.
 
 Resistance is calculated using the original 10 kOhm and measured low voltage: forward R = Rref * V / (Vexc - V); reverse R = Rref * (Vexc - V) / V. The nominal 3300 mV excitation is an initial estimate, not a measured calibration. Verify actual high/low GPIO voltages and temperature readings against an independent instrument. Firmware uses calibrated analogReadMilliVolts, averages 16 readings, and uses 0 dB attenuation for small voltages. Sensor open/short and inconsistent readings latch the outputs off. The approach is unvalidated on physical hardware and heater commissioning remains disabled.
 
