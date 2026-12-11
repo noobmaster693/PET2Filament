@@ -1,0 +1,9 @@
+# Build artifacts
+build/
+.pio/
+*.hex
+*.elf
+*.map
+*.eep
+.vscode/
+.DS_Store
