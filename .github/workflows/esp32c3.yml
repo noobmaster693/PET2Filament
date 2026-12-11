@@ -1,0 +1,35 @@
+name: ESP32-C3 build
+on:
+  push:
+    paths:
+      - 'firmware/esp32c3_controller/**'
+      - '.github/workflows/esp32c3.yml'
+  pull_request:
+    paths:
+      - 'firmware/esp32c3_controller/**'
+      - '.github/workflows/esp32c3.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP32 core and pinned libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set directories.user "$HOME/Arduino"
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.13
+          mkdir -p "$HOME/Arduino/libraries"
+          cd "$HOME/Arduino/libraries"
+          git clone https://github.com/bitbank2/BitBang_I2C.git BitBang_I2C
+          git -C BitBang_I2C checkout --detach 4bca3bd8a0c4cd63f7e69a69ad6036b2f37cdb94
+          git clone --branch 3.0.0 --depth 1 https://github.com/bitbank2/OneBitDisplay.git OneBitDisplay
+          git clone https://github.com/br3ttb/Arduino-PID-Library.git PID
+          git -C PID checkout --detach 524a4268fc01e6ea397e7fc5b5d820741e9b662f
+      - name: ESP32-C3 Super Mini
+        run: arduino-cli compile --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc firmware/esp32c3_controller
