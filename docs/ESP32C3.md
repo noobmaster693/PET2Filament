@@ -26,10 +26,9 @@ Connect ADS1115 VDD to 3.3 V, GND to common ground, ADDR to GND (0x48), SDA/SCL 
 |---|---|
 | AIN0 | NTC divider midpoint: 3.3 V -> original 10 kOhm resistor -> AIN0 -> original NTC -> GND |
 | AIN1 | Same 3.3 V rail that excites the divider |
-| AIN2 | Speed potentiometer wiper; outer terminals 3.3 V and GND |
-| AIN3 | Spare |
+| AIN2, AIN3 | Spare |
 
-Use a weak hardware pulldown on the potentiometer wiper so a disconnected wiper tends toward zero rather than an uncontrolled speed. Select it with the potentiometer resistance and endpoint accuracy in mind. Keep analog leads away from motor/heater switching currents. The ADC uses its internal reference with +/-4.096 V full-scale (125 uV/count), not a 4.096 V input allowance when powered at 3.3 V. Measuring the excitation and NTC voltages lets the code calculate R = 10000 * Vntc / (Vrail - Vntc). Original beta, nominal resistance, nominal temperature, smoothing factor and PID gains are unchanged. Recheck actual readings with an independent thermometer; the original AVR calibration is not proof of ESP32 accuracy.
+No potentiometer is used. Keep analog leads away from motor/heater switching currents. The ADC uses its internal reference with +/-4.096 V full-scale (125 uV/count), not a 4.096 V input allowance when powered at 3.3 V. Measuring the excitation and NTC voltages lets the code calculate R = 10000 * Vntc / (Vrail - Vntc). Original beta, nominal resistance, nominal temperature, smoothing factor and PID gains are unchanged. Recheck actual readings with an independent thermometer; the original AVR calibration is not proof of ESP32 accuracy.
 
 ## Single motor MOSFET
 
@@ -40,10 +39,12 @@ The heater uses its own appropriately rated active-high MOSFET power stage, also
 ## Firmware and behavior
 
 - One sketch: `firmware/esp32c3_controller/esp32c3_controller.ino`.
-- ESP32 LEDC PWM replaces AVR analogWrite and TimerOne. GPIO interrupts decode the encoder; elapsed-time scheduling preserves the 200 ms temperature sample and 100 ms motor update without a blocking 200 ms loop delay.
+- ESP32 LEDC PWM replaces AVR analogWrite and TimerOne. GPIO interrupts decode the encoder; elapsed-time scheduling preserves the 200 ms temperature sample without a blocking 200 ms loop delay; motor PWM updates when its command changes.
 - OneBitDisplay and PID dependencies retained; no ClickEncoder, TimerOne or L298N dependency.
-- Turning the encoder changes target in 5 C increments; click toggles heater. The target is limited to 295 C, below the original absolute 300 C shutdown threshold. These limits are not recommended operating temperatures.
-- Motor pot must reach zero before motor output arms, preventing restart at a nonzero pot position. Motor output is open-loop PWM, not measured speed. The OLED shows motor duty rather than estimated RPM.
+- Short click switches the selected parameter (temperature or motor speed); the OLED shows a > marker next to the selected value.
+- Turn to adjust temperature in 5 C steps or motor duty in 1% steps. Temperature target is limited to 295 C, below the original absolute 300 C shutdown threshold; neither limit is a recommended process temperature.
+- Hold the encoder button for at least 600 ms and release to start/stop the selected output. Both outputs and targets start at zero/off after reset. Changing selection does not stop the other output. A target of zero disables the corresponding output; a new nonzero target requires explicit start. Heater start also requires commissioning enabled and a valid temperature.
+- Motor speed is open-loop PWM duty, not measured RPM. There is no potentiometer or second motor.
 - Invalid ADC readings, thermistor fault, stale temperature or PWM failure latch both outputs off; reset after inspection. These software protections are not independent hardware safety mechanisms.
 - Wi-Fi control is not implemented. Local controls are preserved and PWM remains local.
 
@@ -51,7 +52,7 @@ The heater uses its own appropriately rated active-high MOSFET power stage, also
 
 1. Install Espressif Arduino core 3.3.13 (pinned, known 3.x API). Arduino IDE Boards Manager URL: https://espressif.github.io/arduino-esp32/package_esp32_index.json .
 2. Board: ESP32C3 Dev Module, USB CDC On Boot: Enabled; use the actual board's flash settings. CI targets the generic ESP32-C3 profile. Install OneBitDisplay 3.0.0, pinned BitBang_I2C 2.2.2 and PID 1.2.1 using links in the dependency audit / legacy installation guide.
-3. Disconnect motor and heater power, verify compilation, upload and check USB serial at 115200 baud. Serial prints raw/filtered temperature, NTC resistance and voltage, rail voltage, target, PWM duty and faults.
+3. Disconnect motor and heater power, verify compilation, upload and check USB serial at 115200 baud. Serial prints raw/filtered temperature, NTC resistance and voltage, rail voltage, target, motor speed command, PWM duty and faults.
 4. Verify temperature at multiple known temperatures, check short/open sensor shutdown, confirm MOSFET gates are low during reset, test the motor PWM using a dummy load and verify independent physical shutdowns.
 5. Heater output is deliberately locked by `HEATER_COMMISSIONED = false` in the sketch. Only set it to true after physical verification of the full temperature measurement and protection chain. The retained PID gains are starting values; actual hotend response must be verified before use. Verify PWM switching losses, motor current and temperature on the physical machine.
 
