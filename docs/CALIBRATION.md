@@ -30,3 +30,7 @@ Divider orientation implied by the equation: fixed 10 kOhm resistor to ADC refer
 Historical autotune sketches used pin D3/A0, unlike the final D6/A1 layout. They are retained in the original consolidated archive, not treated as production firmware. Do not run these old sketches on the current heater wiring.
 
 The read-only calibration sketch uses the same current pin and equation and keeps the heater output low. No new tuning values have been inferred.
+
+## Current ESP32-C3 target
+
+The AVR ADC equation above is retained for historical reference. The ESP32 target uses an ADS1115 to measure both the original NTC divider voltage and its 3.3 V excitation. Resistance is calculated as R = 10000 * Vntc / (Vrail - Vntc), algebraically equivalent to the original ratiometric formula. Beta 3950 K, nominal resistance 100 kOhm, nominal temperature 25 C, smoothing factor 5 and PID gains 24.27 / 1.50 / 97.83 remain unchanged. The ESP32-C3 firmware prints measurements over serial with heating disabled by default; revalidate with an independent thermometer. See [ESP32-C3 wiring and commissioning](ESP32C3.md).
