@@ -14,6 +14,8 @@ constexpr uint8_t MOTOR_PWM = 7;
 constexpr uint8_t HEATER_PWM = 10;
 constexpr uint8_t ENC_A = 3, ENC_B = 1, ENC_SW = 4;
 constexpr uint8_t SDA_PIN = 5, SCL_PIN = 6;
+constexpr uint8_t RUNOUT_PIN = 2; // Active LOW; disconnected reads HIGH.
+constexpr uint32_t RUNOUT_DEBOUNCE_MS = 100;
 // Original two-component divider, with reversible GPIO excitation:
 // GPIO20 -- 10k reference -- GPIO0 (ADC1) -- NTC -- GPIO21.
 constexpr uint8_t NTC_PIN = 0, REF_DRIVE = 20, NTC_DRIVE = 21;
@@ -42,6 +44,7 @@ OBDISP oled = {};
 bool motorPwmOK = false, heaterPwmOK = false, displayOK = false;
 bool fault = false, haveTemp = false, heaterOn = false, pOnM = false;
 bool motorOn = false;
+bool runout = false;
 bool editTemperature = true;
 int motorTargetPercent = 0;
 const char *faultReason = "";
@@ -119,6 +122,27 @@ void motorOff() {
   else digitalWrite(MOTOR_PWM, LOW);
   motorDuty = 0;
   motorOn = false;
+}
+
+// A disconnected optional sensor is intentionally treated as no runout.
+void serviceRunout(uint32_t now) {
+  const bool raw = digitalRead(RUNOUT_PIN) == LOW;
+  static bool previous = false;
+  static uint32_t changedAt = 0;
+  if (raw != previous) {
+    previous = raw;
+    changedAt = now;
+  }
+  if (raw != runout && now - changedAt >= RUNOUT_DEBOUNCE_MS) {
+    runout = raw;
+    if (runout) {
+      motorOff();
+      heaterOff();
+      Serial.println("PET runout: outputs stopped");
+    } else {
+      Serial.println("PET runout cleared: manual restart required");
+    }
+  }
 }
 
 void latchFault(const char *reason) {
@@ -226,10 +250,10 @@ void serviceControls(uint32_t now) {
         editTemperature = !editTemperature;
       } else if (editTemperature) {
         if (heaterOn) heaterOff();
-        else if (HEATER_COMMISSIONED && haveTemp && setTemp > 0) heaterOn = true;
+        else if (!runout && HEATER_COMMISSIONED && haveTemp && setTemp > 0) heaterOn = true;
       } else {
         if (motorOn) motorOff();
-        else if (motorTargetPercent > 0) motorOn = true;
+        else if (!runout && motorTargetPercent > 0) motorOn = true;
       }
     }
   }
@@ -253,7 +277,7 @@ void refreshDisplay() {
   snprintf(msg, sizeof(msg), "%cSpd:%3d%% %s", !editTemperature ? '>' : ' ',
            motorTargetPercent, motorOn ? "ON" : "OFF");
   writeLine(4, msg);
-  writeLine(6, fault ? "FAULT - reset" :
+  writeLine(6, fault ? "FAULT - reset" : runout ? "PET runout" :
       (editTemperature && !HEATER_COMMISSIONED) ? "Heater locked" : "Hold: start/stop");
 }
 
@@ -283,6 +307,7 @@ void setup() {
   pinMode(ENC_A, INPUT_PULLUP);
   pinMode(ENC_B, INPUT_PULLUP);
   pinMode(ENC_SW, INPUT_PULLUP);
+  pinMode(RUNOUT_PIN, INPUT_PULLUP);
   encoderPrevious = (digitalRead(ENC_A) << 1) | digitalRead(ENC_B);
   attachInterrupt(digitalPinToInterrupt(ENC_A), encoderISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(ENC_B), encoderISR, CHANGE);
@@ -302,6 +327,7 @@ void setup() {
 void loop() {
   const uint32_t now = millis();
   if (!fault) {
+    serviceRunout(now);
     if (!haveTemp || now - lastGoodTemp >= TEMP_STALE_MS)
       latchFault("Temperature stale");
     if (!fault && now - lastTemp >= TEMP_PERIOD_MS) {
@@ -320,9 +346,9 @@ void loop() {
   }
   if (now - lastPrint >= 1000) {
     lastPrint = now;
-    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV target=%.0f speed=%d%% motor=%u heater=%u fault=%s\n",
+    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV target=%.0f speed=%d%% motor=%u heater=%u runout=%u fault=%s\n",
                   rawTemp, curTemp, ntcResistance, forwardMV, reverseMV, setTemp,
-                  motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), fault ? faultReason : "none");
+                  motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), unsigned(runout), fault ? faultReason : "none");
   }
   delay(1); // Yield to FreeRTOS; the control schedule has no 200 ms delay.
 }
