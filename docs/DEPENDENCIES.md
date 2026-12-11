@@ -16,3 +16,7 @@ OneBitDisplay replaces the older ss_oled calls (SSOLED -> OBDISP, oledInit -> ob
 The firmware is derived from the recovered 2025-04-14 separate motor and heater sketches. The earlier combined sketch is obsolete for this two-Arduino design. Other libraries in the original Arduino ZIP (e.g. car display libraries) are not firmware dependencies. No CAD or unrelated files are included here.
 
 Original heater algorithm attributed to Victor Chew's Apache-2.0 filament-joiner project (https://github.com/victor-chew/filament-joiner). See the upstream license in licenses/. Library licenses remain with their upstream packages.
+
+## ESP32-C3 migration
+
+The active ESP32-C3 sketch uses the same pinned OneBitDisplay, BitBang_I2C and PID libraries, with Espressif Arduino core 3.3.13. Native LEDC PWM and GPIO interrupts replace TimerOne and ClickEncoder, which are required only by the legacy AVR build. ADS1115 register access uses the built-in Wire API, with no additional ADC library. There is one motor PWM output, no L298N and no potentiometer. See [ESP32-C3 guide](ESP32C3.md).
