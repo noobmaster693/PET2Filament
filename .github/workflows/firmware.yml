@@ -1,0 +1,36 @@
+name: Firmware build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install AVR core and pinned libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set directories.user "$HOME/Arduino"
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr@1.8.6
+          arduino-cli lib update-index
+          arduino-cli lib install "BitBang_I2C@2.2.2"
+          arduino-cli lib install --no-deps "OneBitDisplay@3.0.0"
+          mkdir -p "$HOME/Arduino/libraries"
+          cd "$HOME/Arduino/libraries"
+          git clone https://github.com/br3ttb/Arduino-PID-Library.git PID
+          git -C PID checkout --detach 524a4268fc01e6ea397e7fc5b5d820741e9b662f
+          git clone https://github.com/PaulStoffregen/TimerOne.git TimerOne
+          git -C TimerOne checkout --detach 953f2407e313c1866509c1fddff98630071fa3b3
+          git clone https://github.com/0xPIT/encoder.git ClickEncoder
+          git -C ClickEncoder checkout --detach 25bf194ddf88131f6f62a370527e0e7da2c5197d
+      - name: Motor Arduino
+        run: arduino-cli compile --fqbn arduino:avr:uno firmware/motor_controller
+      - name: Heater Arduino
+        run: arduino-cli compile --fqbn arduino:avr:uno firmware/heater_controller
+      - name: Read-only thermistor utility
+        run: arduino-cli compile --fqbn arduino:avr:uno firmware/calibration/thermistor_readout
