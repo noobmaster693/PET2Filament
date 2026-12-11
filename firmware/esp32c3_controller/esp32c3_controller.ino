@@ -10,9 +10,9 @@
 #include <PID_v1.h>
 #include <math.h>
 
-constexpr uint8_t MOTOR_PWM = 3;
+constexpr uint8_t MOTOR_PWM = 7;
 constexpr uint8_t HEATER_PWM = 10;
-constexpr uint8_t ENC_A = 7, ENC_B = 1, ENC_SW = 4;
+constexpr uint8_t ENC_A = 3, ENC_B = 1, ENC_SW = 4;
 constexpr uint8_t SDA_PIN = 5, SCL_PIN = 6;
 // Original two-component divider, with reversible GPIO excitation:
 // GPIO20 -- 10k reference -- GPIO0 (ADC1) -- NTC -- GPIO21.
