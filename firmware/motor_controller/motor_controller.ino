@@ -1,19 +1,15 @@
-// Recovered from arduino_motor_code_final_2.ino, 2025-04-14.
-// Independent Arduino; L298N dual DC motor driver.
-const uint8_t motor1pin1 = 6, motor1pin2 = 7;
-const uint8_t motor2pin1 = 8, motor2pin2 = 9;
-const uint8_t enablePinA = 10, enablePinB = 11;
+// Legacy Arduino fallback (L298N, channel A only).
+// Recovered from 2025-04-14; second channel was an error in the original code.
+// The ESP32-C3 target uses a single MOSFET instead.
+const uint8_t motorIn1 = 6, motorIn2 = 7, enablePin = 10;
 const uint8_t analogPin = A0;
 
 void setup() {
-  pinMode(enablePinA, OUTPUT);
-  pinMode(enablePinB, OUTPUT);
-  analogWrite(enablePinA, 0);
-  analogWrite(enablePinB, 0);
-  pinMode(motor1pin1, OUTPUT);
-  pinMode(motor1pin2, OUTPUT);
-  pinMode(motor2pin1, OUTPUT);
-  pinMode(motor2pin2, OUTPUT);
+  digitalWrite(enablePin, LOW);
+  pinMode(enablePin, OUTPUT);
+  analogWrite(enablePin, 0);
+  pinMode(motorIn1, OUTPUT);
+  pinMode(motorIn2, OUTPUT);
   Serial.begin(9600);
 }
 
@@ -22,19 +18,13 @@ void loop() {
   int speed = map(potValue, 0, 1023, 0, 255);
   int rpm = map(speed, 0, 255, 0, 110); // Estimate, not tachometer feedback.
   if (speed == 0) {
-    analogWrite(enablePinA, 0);
-    analogWrite(enablePinB, 0);
-    digitalWrite(motor1pin1, LOW);
-    digitalWrite(motor1pin2, LOW);
-    digitalWrite(motor2pin1, LOW);
-    digitalWrite(motor2pin2, LOW);
+    analogWrite(enablePin, 0);
+    digitalWrite(motorIn1, LOW);
+    digitalWrite(motorIn2, LOW);
   } else {
-    digitalWrite(motor1pin1, HIGH);
-    digitalWrite(motor1pin2, LOW);
-    digitalWrite(motor2pin1, HIGH);
-    digitalWrite(motor2pin2, LOW);
-    analogWrite(enablePinA, speed);
-    analogWrite(enablePinB, speed);
+    digitalWrite(motorIn1, HIGH);
+    digitalWrite(motorIn2, LOW);
+    analogWrite(enablePin, speed);
   }
   Serial.print("Pot Value: ");
   Serial.print(potValue);
