@@ -10,6 +10,7 @@
 | GPIO10 | Heater low-side MOSFET driver PWM, 1 kHz |
 | GPIO3 | KY-040 encoder CLK |
 | GPIO1 | KY-040 encoder DT |
+| GPIO2 | Optional PET runout sensor (active LOW) |
 | GPIO4 | KY-040 encoder switch |
 | GPIO5 | I2C SDA |
 | GPIO6 | I2C SCL |
@@ -17,7 +18,13 @@
 | GPIO20 | 10 kOhm resistor excitation |
 | GPIO21 | NTC excitation |
 
-10 GPIOs used. GPIO20/21 are repurposed from UART0; use native USB CDC for serial, not UART0. Leave boot strapping pins GPIO2, GPIO8 and GPIO9 alone. GPIO18/19 are native USB. Verify your exact Super Mini board revision and labels. All logic is 3.3 V, not 5 V.
+11 GPIOs assigned (10 without the optional sensor). GPIO20/21 are repurposed from UART0; use native USB CDC for serial, not UART0. GPIO8 and GPIO9 remain unused. GPIO2 is a strapping pin: test cold boot and reset with the sensor connected in both states. GPIO18/19 are native USB. Verify your exact Super Mini board revision and labels. All logic is 3.3 V, not 5 V.
+
+## Optional PET runout sensor
+
+Three-pin connector: 3V3, GPIO2 (signal), GND. Firmware configures GPIO2 as INPUT_PULLUP. A disconnected sensor reads HIGH and normal manual operation is unchanged. The sensor must pull GPIO2 LOW when PET is absent and release it or drive it HIGH when PET is present. For a microswitch held pressed by PET, connect COM to GND and NC to GPIO2 (not NO); verify the switch action with a meter. For an IR module, verify 3.3 V operation and active-LOW runout polarity. Never apply 5 V to GPIO2.
+
+A LOW lasting 100 ms stops the heater and motor, prevents starting either while runout is active, and displays PET runout on the OLED. A stable HIGH clears the indication but never restarts either output automatically. The internal pull-up cannot distinguish a disconnected or broken sensor wire from PET present: this is intentionally optional, not a fail-safe interlock. GPIO2 is sampled at reset before the firmware configures its pull-up; verify boot in both sensor states.
 
 ## Analog inputs (no external ADC)
 
@@ -59,7 +66,7 @@ The heater uses its own appropriately rated active-high MOSFET power stage, also
 
 1. Install Espressif Arduino core 3.3.13 (pinned, known 3.x API). Arduino IDE Boards Manager URL: https://espressif.github.io/arduino-esp32/package_esp32_index.json .
 2. Board: ESP32C3 Dev Module, USB CDC On Boot: Enabled; use the actual board's flash settings. CI targets the generic ESP32-C3 profile. Install OneBitDisplay 3.0.0, pinned BitBang_I2C 2.2.2 and PID 1.2.1 using links in the dependency audit / legacy installation guide.
-3. Disconnect motor and heater power, verify compilation, upload and check USB serial at 115200 baud. Serial prints raw/filtered temperature, NTC resistance and both polarity voltages, target, motor speed command, PWM duty and faults.
+3. Disconnect motor and heater power, verify compilation, upload and check USB serial at 115200 baud. Serial prints raw/filtered temperature, NTC resistance and both polarity voltages, target, motor speed command, PWM duty, runout state and faults.
 4. Verify temperature at multiple known temperatures, check short/open sensor shutdown, confirm MOSFET gates are low during reset, test the motor PWM using a dummy load and verify independent physical shutdowns.
 5. Heater output is deliberately locked by `HEATER_COMMISSIONED = false` in the sketch. Only set it to true after physical verification of the full temperature measurement and protection chain. The retained PID gains are starting values; actual hotend response must be verified before use. Verify PWM switching losses, motor current and temperature on the physical machine.
 
