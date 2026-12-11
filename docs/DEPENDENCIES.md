@@ -3,7 +3,7 @@
 | Recovered dependency | Upstream | Selected version / decision |
 |---|---|---|
 | ss_oled 4.3.1 | https://github.com/bitbank2/ss_oled | Replaced with OneBitDisplay 3.0.0 (latest release found; released 2025-10-14). C API verified at tag 3.0.0. |
-| BitBang_I2C 2.2.1 | https://github.com/bitbank2/BitBang_I2C | 2.2.2 (upstream metadata). Required by OneBitDisplay. |
+| BitBang_I2C 2.2.1 | https://github.com/bitbank2/BitBang_I2C | 2.2.2, pinned commit 4bca3bd8a0c4cd63f7e69a69ad6036b2f37cdb94 (upstream version not available through Library Manager). Required by OneBitDisplay. |
 | PID 1.2.0 | https://github.com/br3ttb/Arduino-PID-Library | Upstream 1.2.1, commit 524a4268fc01e6ea397e7fc5b5d820741e9b662f. Gains preserved; not yet hardware validated. |
 | TimerOne 1.1.1 | https://github.com/PaulStoffregen/TimerOne | Upstream 1.2, commit 953f2407e313c1866509c1fddff98630071fa3b3. Timer1 drives encoder only. |
 | ClickEncoder (unversioned) | https://github.com/0xPIT/encoder | Pinned upstream commit 25bf194ddf88131f6f62a370527e0e7da2c5197d. Older AVR project, retained to preserve UI behavior. |
