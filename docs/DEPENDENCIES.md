@@ -19,4 +19,4 @@ Original heater algorithm attributed to Victor Chew's Apache-2.0 filament-joiner
 
 ## ESP32-C3 migration
 
-The active ESP32-C3 sketch uses the same pinned OneBitDisplay, BitBang_I2C and PID libraries, with Espressif Arduino core 3.3.13. Native LEDC PWM and GPIO interrupts replace TimerOne and ClickEncoder, which are required only by the legacy AVR build. ADS1115 register access uses the built-in Wire API, with no additional ADC library. There is one motor PWM output, no L298N and no potentiometer. See [ESP32-C3 guide](ESP32C3.md).
+The active ESP32-C3 sketch uses the same pinned OneBitDisplay, BitBang_I2C and PID libraries, with Espressif Arduino core 3.3.13. Native LEDC PWM and GPIO interrupts replace TimerOne and ClickEncoder, which are required only by the legacy AVR build. Thermistor measurement uses the ESP32 core's internal ADC1 with calibrated analogReadMilliVolts and reversible GPIO excitation. No external ADC or ADC library. There is one motor PWM output, no L298N and no potentiometer. See [ESP32-C3 guide](ESP32C3.md).
