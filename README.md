@@ -17,7 +17,7 @@ One **ESP32-C3 Super Mini**, one fixed-direction DC motor controlled by a MOSFET
 
 ### Hardware
 
-Ten GPIOs are used: GPIO3 motor PWM, GPIO10 heater PWM, GPIO7/1 encoder A/B, GPIO4 encoder switch, GPIO5/6 I2C SDA/SCL, GPIO0 internal ADC1, GPIO20/21 divider excitation. The original 3950 K beta, 100 kOhm thermistor and 10 kOhm reference resistor are retained, with reversible GPIO excitation to keep the selected ADC voltage in range. No external ADC or potentiometer is used. All logic is 3.3 V. See the [complete wiring guide](docs/ESP32C3.md).
+Ten GPIOs are used: GPIO7 motor PWM, GPIO10 heater PWM, GPIO3/1 encoder A/B, GPIO4 encoder switch, GPIO5/6 I2C SDA/SCL, GPIO0 internal ADC1, GPIO20/21 divider excitation. The original 3950 K beta, 100 kOhm thermistor and 10 kOhm reference resistor are retained, with reversible GPIO excitation to keep the selected ADC voltage in range. No external ADC or potentiometer is used. All logic is 3.3 V. See the [complete wiring guide](docs/ESP32C3.md).
 
 The original PID gains (24.27, 1.50, 97.83) and exponential smoothing factor (5) remain starting values. Hardware validation and temperature comparison are required after changing the ADC and MCU. Firmware is deliberately shipped with heater commissioning disabled; do not enable heating until wiring, sensor readings, independent thermal protection, MOSFET ratings and physical shutdown have been verified. This is not a production-ready heater controller.
 
