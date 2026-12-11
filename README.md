@@ -49,7 +49,8 @@ Display: 128x64 I2C OLED, auto address detection, 400 kHz as recovered. Use comp
 
 1. Install Arduino IDE 2 or Arduino CLI and the Arduino AVR Boards core (CI uses 1.8.6).
 2. Motor controller requires no third-party libraries.
-3. For the heater, install OneBitDisplay 3.0.0 and BitBang_I2C 2.2.2 through Library Manager. Install the three pinned GitHub libraries from the ZIP links below. Extract ClickEncoder into the Arduino sketchbook libraries folder if IDE's Add ZIP Library rejects its legacy layout. Remove duplicate copies of these libraries from the sketchbook.
+3. For the heater, install OneBitDisplay 3.0.0 through Library Manager. Install the four pinned GitHub libraries from the ZIP links below. Extract ClickEncoder into the Arduino sketchbook libraries folder if IDE's Add ZIP Library rejects its legacy layout. Remove duplicate copies of these libraries from the sketchbook.
+   - [BitBang_I2C 2.2.2 source ZIP](https://github.com/bitbank2/BitBang_I2C/archive/4bca3bd8a0c4cd63f7e69a69ad6036b2f37cdb94.zip)
    - [PID 1.2.1 source ZIP](https://github.com/br3ttb/Arduino-PID-Library/archive/524a4268fc01e6ea397e7fc5b5d820741e9b662f.zip)
    - [TimerOne 1.2 source ZIP](https://github.com/PaulStoffregen/TimerOne/archive/953f2407e313c1866509c1fddff98630071fa3b3.zip)
    - [ClickEncoder source ZIP](https://github.com/0xPIT/encoder/archive/25bf194ddf88131f6f62a370527e0e7da2c5197d.zip)
