@@ -12,10 +12,13 @@
 
 constexpr uint8_t MOTOR_PWM = 3;
 constexpr uint8_t HEATER_PWM = 10;
-constexpr uint8_t ENC_A = 0, ENC_B = 1, ENC_SW = 4;
+constexpr uint8_t ENC_A = 7, ENC_B = 1, ENC_SW = 4;
 constexpr uint8_t SDA_PIN = 5, SCL_PIN = 6;
-constexpr uint8_t ADS_ADDR = 0x48; // ADS1115 ADDR connected to ground.
-constexpr uint8_t NTC_CHANNEL = 0, SUPPLY_CHANNEL = 1;
+// Original two-component divider, with reversible GPIO excitation:
+// GPIO20 -- 10k reference -- GPIO0 (ADC1) -- NTC -- GPIO21.
+constexpr uint8_t NTC_PIN = 0, REF_DRIVE = 20, NTC_DRIVE = 21;
+constexpr double EXCITATION_MV = 3300.0; // Measure and calibrate actual GPIO high level.
+constexpr int ADC_SAMPLES = 16;
 constexpr uint32_t MOTOR_HZ = 500, HEATER_HZ = 1000;
 constexpr uint8_t PWM_BITS = 8;
 constexpr int ENCODER_EDGES_PER_STEP = 2;
@@ -43,7 +46,7 @@ bool editTemperature = true;
 int motorTargetPercent = 0;
 const char *faultReason = "";
 double curTemp = 0, setTemp = 0, pwmOut = 0, smoothTemp = 0;
-double rawTemp = 0, supplyV = 0, ntcV = 0, ntcResistance = 0;
+double rawTemp = 0, forwardMV = 0, reverseMV = 0, ntcResistance = 0;
 uint8_t motorDuty = 0;
 uint32_t lastTemp = 0, lastDisplay = 0, lastPrint = 0;
 uint32_t lastGoodTemp = 0;
@@ -74,45 +77,31 @@ int32_t takeEncoderSteps() {
   return steps;
 }
 
-// ADS1115 single-ended, +/-4.096 V full-scale, single-shot, 860 SPS.
-// Both divider excitation and NTC voltage are measured by the same ADC.
-bool adsWrite(uint8_t reg, uint16_t value) {
-  Wire.beginTransmission(ADS_ADDR);
-  Wire.write(reg);
-  Wire.write(uint8_t(value >> 8));
-  Wire.write(uint8_t(value));
-  return Wire.endTransmission() == 0;
+// Read the lower-voltage side of the same divider in either polarity.
+// The C3's calibrated 11 dB range ends near 2500 mV; one polarity
+// is always below half the excitation voltage for an intact divider.
+double averageMillivolts() {
+  uint32_t sum = 0;
+  for (int i = 0; i < ADC_SAMPLES; ++i) sum += analogReadMilliVolts(NTC_PIN);
+  return double(sum) / ADC_SAMPLES;
 }
 
-bool adsRead(uint8_t reg, uint16_t &value) {
-  Wire.beginTransmission(ADS_ADDR);
-  Wire.write(reg);
-  if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom(ADS_ADDR, uint8_t(2)) != 2) return false;
-  uint8_t hi = Wire.read(), lo = Wire.read();
-  value = (uint16_t(hi) << 8) | lo;
-  return true;
-}
-
-bool adcVoltage(uint8_t channel, double &volts) {
-  if (channel > 3) return false;
-  const uint16_t config = 0x8000 | (uint16_t(channel + 4) << 12)
-                          | 0x0200 | 0x0100 | 0x00E0 | 0x0003;
-  if (!adsWrite(1, config)) return false;
-  uint32_t start = millis();
-  uint16_t result = 0;
-  do {
-    if (!adsRead(1, result)) return false;
-    // Confirm configuration as well as conversion-ready status.
-    if ((result & 0x7FFF) != (config & 0x7FFF)) return false;
-    if (result & 0x8000) {
-      if (!adsRead(0, result)) return false;
-      volts = int16_t(result) * 0.000125; // V/count at +/-4.096 V.
-      return volts >= -0.003 && volts <= 3.6;
-    }
-    delay(1); // Bounded wait; no busy-spin or loop-wide delay.
-  } while (millis() - start < 15);
-  return false;
+double readDivider(bool reverse) {
+  digitalWrite(REF_DRIVE, LOW);
+  digitalWrite(NTC_DRIVE, LOW);
+  analogSetPinAttenuation(NTC_PIN, ADC_11db);
+  digitalWrite(reverse ? NTC_DRIVE : REF_DRIVE, HIGH);
+  delay(2); // Let the divider and ADC input settle.
+  double mv = averageMillivolts();
+  if (mv >= 0 && mv < 600) {
+    // Use the more sensitive calibrated range for small hot-end voltages.
+    analogSetPinAttenuation(NTC_PIN, ADC_0db);
+    delay(2);
+    mv = averageMillivolts();
+  }
+  digitalWrite(REF_DRIVE, LOW);
+  digitalWrite(NTC_DRIVE, LOW);
+  return mv;
 }
 
 void heaterOff() {
@@ -145,12 +134,20 @@ void latchFault(const char *reason) {
 }
 
 bool readTemperature() {
-  if (!adcVoltage(SUPPLY_CHANNEL, supplyV) ||
-      !adcVoltage(NTC_CHANNEL, ntcV)) return false;
-  if (supplyV < 2.9 || supplyV > 3.45 || ntcV < 0.005 ||
-      ntcV >= supplyV * 0.998) return false;
-  // Same divider orientation and beta equation as the AVR sketch.
-  ntcResistance = NTC_R_REF * ntcV / (supplyV - ntcV);
+  forwardMV = readDivider(false);
+  reverseMV = readDivider(true);
+  const bool forward = forwardMV <= reverseMV;
+  const double lowMV = forward ? forwardMV : reverseMV;
+  // A short/open gives near-zero in at least one polarity. Reject
+  // implausible readings and inconsistent complementary readings.
+  if (!isfinite(forwardMV) || !isfinite(reverseMV) ||
+      lowMV < 10 || lowMV > EXCITATION_MV * 0.55) return false;
+  if (forwardMV < 2400 && reverseMV < 2400 &&
+      fabs(forwardMV + reverseMV - EXCITATION_MV) > 250) return false;
+  // Use only the reading inside the calibrated range, never a clipped high reading.
+  ntcResistance = forward
+      ? NTC_R_REF * lowMV / (EXCITATION_MV - lowMV)
+      : NTC_R_REF * (EXCITATION_MV - lowMV) / lowMV;
   rawTemp = 1.0 / (1.0 / NTC_T_NOM_K +
             log(ntcResistance / NTC_R_NOM) / NTC_BETA_K) - 273.15;
   if (!isfinite(rawTemp) || rawTemp < -40.0 || rawTemp >= MAX_TEMP_C)
@@ -276,6 +273,13 @@ void setup() {
     return;
   }
 
+  digitalWrite(REF_DRIVE, LOW);
+  digitalWrite(NTC_DRIVE, LOW);
+  pinMode(REF_DRIVE, OUTPUT);
+  pinMode(NTC_DRIVE, OUTPUT);
+  pinMode(NTC_PIN, INPUT);
+  analogReadResolution(12);
+  analogSetPinAttenuation(NTC_PIN, ADC_11db);
   pinMode(ENC_A, INPUT_PULLUP);
   pinMode(ENC_B, INPUT_PULLUP);
   pinMode(ENC_SW, INPUT_PULLUP);
@@ -316,8 +320,8 @@ void loop() {
   }
   if (now - lastPrint >= 1000) {
     lastPrint = now;
-    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC=%.4f V rail=%.4f V target=%.0f speed=%d%% motor=%u heater=%u fault=%s\n",
-                  rawTemp, curTemp, ntcResistance, ntcV, supplyV, setTemp,
+    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV target=%.0f speed=%d%% motor=%u heater=%u fault=%s\n",
+                  rawTemp, curTemp, ntcResistance, forwardMV, reverseMV, setTemp,
                   motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), fault ? faultReason : "none");
   }
   delay(1); // Yield to FreeRTOS; the control schedule has no 200 ms delay.
