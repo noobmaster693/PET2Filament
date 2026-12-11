@@ -2,73 +2,33 @@
 
 PET bottle recycling machine designed to turn discarded PET bottles into 1.75 mm 3D-printing filament.
 
-## Firmware
+## Current development target
 
-The final design uses **two independent Arduinos**. Flash the sketches separately; do not combine them.
+One **ESP32-C3 Super Mini**, one fixed-direction DC motor controlled by a MOSFET, one hotend heater controlled by a separate MOSFET, one OLED, and one rotary encoder for both temperature and motor speed. No L298N, second motor, or potentiometer is required. Wi-Fi control is a future option, not implemented.
 
-| Board | Sketch | Function |
-|---|---|---|
-| Motor Arduino | [motor_controller.ino](firmware/motor_controller/motor_controller.ino) | Two L298N motor channels, potentiometer speed control |
-| Heater Arduino | [heater_controller.ino](firmware/heater_controller/heater_controller.ino) | NTC thermistor, PID, heater MOSFET, OLED, rotary encoder |
+[Active firmware](firmware/esp32c3_controller/esp32c3_controller.ino) | [Wiring and installation](docs/ESP32C3.md) | [Calibration](docs/CALIBRATION.md) | [Dependency audit](docs/DEPENDENCIES.md) | [Builds](../../actions)
 
-Both are restored from the 14 April 2025 source. The build target is Arduino Uno (ATmega328P, 5 V, 10-bit ADC) as a working assumption; the exact physical board model must be confirmed. A classic ATmega328P Nano uses the same listed pin numbers, but its upload bootloader may differ. No other board has been validated.
+### User interface
 
-## Wiring recovered from the sketches
+- Turn: adjust the selected temperature (5 C steps) or motor speed (1% PWM steps).
+- Short click: switch between temperature and motor speed.
+- Hold for at least 600 ms and release: start/stop the selected output.
+- Both outputs are off and targets are zero at power-up. The display indicates the selected parameter and on/off state. Selecting the other parameter does not stop the first.
 
-These are logic pin assignments, not a verified power schematic.
+### Hardware
 
-### Motor Arduino
+Seven GPIOs are used: GPIO3 motor PWM, GPIO10 heater PWM, GPIO0/1 encoder A/B, GPIO4 encoder switch, GPIO5/6 I2C SDA/SCL. An ADS1115 on the OLED I2C bus measures the existing NTC divider and its excitation voltage to preserve the original 3950 K beta, 100 kOhm thermistor and 10 kOhm reference resistor. No potentiometer input is used. All logic is 3.3 V. See the [complete wiring guide](docs/ESP32C3.md).
 
-| Arduino | L298N / input |
-|---|---|
-| D6 | IN1 |
-| D7 | IN2 |
-| D8 | IN3 |
-| D9 | IN4 |
-| D10 (PWM) | ENA |
-| D11 (PWM) | ENB |
-| A0 | Potentiometer wiper |
+The original PID gains (24.27, 1.50, 97.83) and exponential smoothing factor (5) remain starting values. Hardware validation and temperature comparison are required after changing the ADC and MCU. Firmware is deliberately shipped with heater commissioning disabled; do not enable heating until wiring, sensor readings, independent thermal protection, MOSFET ratings and physical shutdown have been verified. This is not a production-ready heater controller.
 
-Set the potentiometer to zero before powering. Remove the ENA/ENB jumpers when using PWM inputs. Use an appropriately rated external motor supply and common signal ground. Do not power motors from Arduino I/O. Serial monitor: 9600 baud; RPM is an estimate based on PWM, not a tachometer reading.
+### Build
 
-### Heater Arduino
+Install Espressif Arduino core 3.3.13, select ESP32C3 Dev Module, enable USB CDC On Boot, and install the pinned OneBitDisplay, BitBang_I2C and PID libraries from the [wiring and installation guide](docs/ESP32C3.md). The ESP32 GitHub Actions build checks the new target independently of the older AVR firmware.
 
-| Arduino | Peripheral |
-|---|---|
-| D6 (PWM) | Active-high heater MOSFET driver input |
-| A1 | NTC divider midpoint |
-| D10 | KY-040 CLK |
-| D9 | KY-040 DT |
-| D8 | KY-040 SW |
-| A4 / SDA | OLED SDA (Uno/classic Nano) |
-| A5 / SCL | OLED SCL (Uno/classic Nano) |
+## Legacy AVR design
 
-Display: 128x64 I2C OLED, auto address detection, 400 kHz as recovered. Use compatible logic voltages. NTC divider: 10 kOhm fixed resistor toward reference supply, 100 kOhm NTC toward ground, midpoint A1 (verify physically). Heater output is off at boot. Turn the encoder to set the target in 5 C steps; click to enable or disable. Disabling resets the target to zero. Sensor fault or raw temperature >=300 C latches heater off until reset. The original software maximum is not a recommended operating temperature.
-
-## Installation
-
-1. Install Arduino IDE 2 or Arduino CLI and the Arduino AVR Boards core (CI uses 1.8.6).
-2. Motor controller requires no third-party libraries.
-3. For the heater, install OneBitDisplay 3.0.0 through Library Manager. Install the four pinned GitHub libraries from the ZIP links below. Extract ClickEncoder into the Arduino sketchbook libraries folder if IDE's Add ZIP Library rejects its legacy layout. Remove duplicate copies of these libraries from the sketchbook.
-   - [BitBang_I2C 2.2.2 source ZIP](https://github.com/bitbank2/BitBang_I2C/archive/4bca3bd8a0c4cd63f7e69a69ad6036b2f37cdb94.zip)
-   - [PID 1.2.1 source ZIP](https://github.com/br3ttb/Arduino-PID-Library/archive/524a4268fc01e6ea397e7fc5b5d820741e9b662f.zip)
-   - [TimerOne 1.2 source ZIP](https://github.com/PaulStoffregen/TimerOne/archive/953f2407e313c1866509c1fddff98630071fa3b3.zip)
-   - [ClickEncoder source ZIP](https://github.com/0xPIT/encoder/archive/25bf194ddf88131f6f62a370527e0e7da2c5197d.zip)
-4. Open each sketch independently, select the correct board and port, Verify, then upload with the motor and heater power disconnected.
-5. For temperature verification, use the [read-only calibration utility](firmware/calibration/thermistor_readout/thermistor_readout.ino) at 115200 baud. Reflash the heater controller afterward.
-
-[Calibration and recovered coefficients](docs/CALIBRATION.md) | [Dependency audit](docs/DEPENDENCIES.md) | [Builds](../../actions)
-
-## Commissioning and safety
-
-Development firmware, not yet validated on the physical machine. Do not energize the heater until:
-- The actual wiring, supply ratings, MOSFET polarity, external gate pulldown, fusing, independent thermal cutoff and emergency power disconnect are checked.
-- The thermistor reading is compared against an independent instrument at ambient and relevant temperatures; verify that disconnect/short leaves the output low.
-- The PWM and switch/encoder behavior are checked with a meter or dummy load.
-- The hotend is correctly rated for the intended temperature and securely mounted.
-
-Software fault handling is not a substitute for independent overtemperature protection; it cannot protect against a stuck MOSFET, a detached but electrically intact sensor, or every firmware hang. Keep the machine attended. Neither filament diameter nor PET process settings have been verified in this restoration.
+The earlier two-Arduino sketches remain as a fallback and historical reference. The original motor sketch mistakenly contained two motor channels; the legacy sketch now uses only L298N channel A. See [legacy AVR instructions](docs/LEGACY_AVR.md). These do not describe the new hardware.
 
 ## Provenance
 
-Heater logic adapted from Victor Chew's [filament-joiner](https://github.com/victor-chew/filament-joiner) (Copyright 2020, Apache-2.0; [upstream license](licenses/filament-joiner-Apache-2.0.txt)). Original historical firmware, CAD and electronics files remain in the consolidated source archive. Only the active firmware and read-only calibration tool are included here. No new license is asserted for the original machine design.
+Heater logic adapted from Victor Chew's [filament-joiner](https://github.com/victor-chew/filament-joiner), Apache-2.0; see [upstream license](licenses/filament-joiner-Apache-2.0.txt). Original hardware and historical source are preserved in the consolidated archive.
