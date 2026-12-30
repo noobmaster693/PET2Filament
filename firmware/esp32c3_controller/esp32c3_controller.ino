@@ -262,7 +262,7 @@ void serviceControls(uint32_t now) {
 void writeLine(uint8_t row, const char *value) {
   char line[17];
   snprintf(line, sizeof(line), "%-16.16s", value);
-  obdWriteString(&oled, 0, 0, row, line, FONT_NORMAL, OBD_BLACK, 1);
+  obdWriteString(&oled, 0, 0, row * 8, line, FONT_NORMAL, OBD_BLACK, 1); // OneBitDisplay 3.x uses pixel Y coordinates.
 }
 
 void refreshDisplay() {
@@ -321,6 +321,7 @@ void setup() {
   Wire.setTimeOut(20);
   if (!displayOK) latchFault("OLED missing");
   if (!fault && !readTemperature()) latchFault("NTC or ADC");
+  if (displayOK) obdFill(&oled, 0x00, 1); // Clear OLED display RAM before the initial text.
   refreshDisplay();
 }
 
