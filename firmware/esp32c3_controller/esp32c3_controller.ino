@@ -55,6 +55,7 @@ int motorTargetPercent = 0;
 const char *faultReason = "";
 double curTemp = 0, setTemp = 0, pwmOut = 0, smoothTemp = 0;
 double rawTemp = 0, forwardMV = 0, reverseMV = 0, ntcResistance = 0;
+double forwardWideMV = 0, reverseWideMV = 0;
 uint8_t motorDuty = 0;
 uint32_t lastTemp = 0, lastDisplay = 0, lastPrint = 0;
 uint32_t lastGoodTemp = 0;
@@ -94,16 +95,27 @@ double averageMillivolts() {
   return double(sum) / ADC_SAMPLES;
 }
 
-double readDivider(bool reverse) {
+// Arduino-ESP32 4.0.0 only recreates its millivolt calibration handle
+// when the GLOBAL attenuation changes. GPIO0 is our only ADC channel.
+// A per-pin change would leave the previous calibration in use.
+void setNtcAdcRange(adc_attenuation_t range) {
+  static adc_attenuation_t active = ADC_11db;
+  if (range == active) return;
+  analogSetAttenuation(range);
+  active = range;
+}
+
+double readDivider(bool reverse, double &wideMV) {
   digitalWrite(REF_DRIVE, LOW);
   digitalWrite(NTC_DRIVE, LOW);
-  analogSetPinAttenuation(NTC_PIN, ADC_11db);
+  setNtcAdcRange(ADC_11db);
   digitalWrite(reverse ? NTC_DRIVE : REF_DRIVE, HIGH);
   delay(2); // Let the divider and ADC input settle.
-  double mv = averageMillivolts();
+  wideMV = averageMillivolts();
+  double mv = wideMV;
   if (mv >= 0 && mv < 600) {
-    // Use the more sensitive calibrated range for small hot-end voltages.
-    analogSetPinAttenuation(NTC_PIN, ADC_0db);
+    // Switch hardware range AND the calibration used by analogReadMilliVolts.
+    setNtcAdcRange(ADC_0db);
     delay(2);
     mv = averageMillivolts();
   }
@@ -163,14 +175,16 @@ void latchFault(const char *reason) {
 }
 
 bool readTemperature() {
-  forwardMV = readDivider(false);
-  reverseMV = readDivider(true);
+  forwardMV = readDivider(false, forwardWideMV);
+  reverseMV = readDivider(true, reverseWideMV);
   const bool forward = forwardMV <= reverseMV;
   const double lowMV = forward ? forwardMV : reverseMV;
   // A short/open gives near-zero in at least one polarity. Reject
   // implausible readings and inconsistent complementary readings.
   if (!isfinite(forwardMV) || !isfinite(reverseMV) ||
       lowMV < 10 || lowMV > EXCITATION_MV * 0.55) return false;
+  // Clipping can reduce the measured sum but cannot make it exceed excitation.
+  if (forwardMV + reverseMV > EXCITATION_MV + 250) return false;
   if (forwardMV < 2400 && reverseMV < 2400 &&
       fabs(forwardMV + reverseMV - EXCITATION_MV) > 250) return false;
   // Use only the reading inside the calibrated range, never a clipped high reading.
@@ -373,7 +387,7 @@ void setup() {
   pinMode(NTC_DRIVE, OUTPUT);
   pinMode(NTC_PIN, INPUT);
   analogReadResolution(12);
-  analogSetPinAttenuation(NTC_PIN, ADC_11db);
+  analogSetAttenuation(ADC_11db);
   pinMode(ENC_A, INPUT_PULLUP);
   pinMode(ENC_B, INPUT_PULLUP);
   pinMode(ENC_SW, INPUT_PULLUP);
@@ -414,8 +428,8 @@ void loop() {
   }
   if (now - lastPrint >= 1000) {
     lastPrint = now;
-    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV target=%.0f speed=%d%% motor=%u heater=%u runout=%u mode=%s encoderSW=%d fault=%s\n",
-                  rawTemp, curTemp, ntcResistance, forwardMV, reverseMV, setTemp,
+    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV wideForward=%.1f mV wideReverse=%.1f mV target=%.0f speed=%d%% motor=%u heater=%u runout=%u mode=%s encoderSW=%d fault=%s\n",
+                  rawTemp, curTemp, ntcResistance, forwardMV, reverseMV, forwardWideMV, reverseWideMV, setTemp,
                   motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), unsigned(runout), editTemperature ? "heat" : "speed", digitalRead(ENC_SW), fault ? faultReason : "none");
   }
   delay(1); // Yield to FreeRTOS; the control schedule has no 200 ms delay.
