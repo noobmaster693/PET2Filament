@@ -9,6 +9,7 @@
 #include <OneBitDisplay.h>
 #include <PID_v1.h>
 #include <math.h>
+#include <string.h>
 
 constexpr uint8_t MOTOR_PWM = 7;
 constexpr uint8_t HEATER_PWM = 10;
@@ -38,9 +39,13 @@ constexpr uint32_t TEMP_PERIOD_MS = 200;
 constexpr uint32_t LONG_PRESS_MS = 600;
 constexpr int SPEED_STEP_PERCENT = 1;
 constexpr uint32_t DISPLAY_PERIOD_MS = 400;
+constexpr uint32_t OLED_I2C_HZ = 100000; // Conservative speed for perfboard wiring.
 constexpr uint32_t TEMP_STALE_MS = 600;
 
 OBDISP oled = {};
+uint8_t oledFrame[128 * 8] = {};
+uint8_t oledSent[128 * 8] = {};
+uint8_t oledAddress = 0;
 bool motorPwmOK = false, heaterPwmOK = false, displayOK = false;
 bool fault = false, haveTemp = false, heaterOn = false, pOnM = false;
 bool motorOn = false;
@@ -259,14 +264,67 @@ void serviceControls(uint32_t now) {
   }
 }
 
+// Use OneBitDisplay only to render glyphs to RAM; send complete OLED pages
+// through Wire ourselves so every command/data transaction is checked.
+bool oledTransfer(uint8_t control, const uint8_t *data, size_t count) {
+  Wire.beginTransmission(oledAddress);
+  const bool headerOK = Wire.write(control) == 1;
+  const bool dataOK = Wire.write(data, count) == count;
+  const uint8_t result = Wire.endTransmission();
+  return headerOK && dataOK && result == 0;
+}
+
+bool oledWritePage(uint8_t page, const uint8_t *pixels) {
+  // SSD1306 page addressing, 128 columns. Explicitly reset page/column
+  // before every page to avoid relying on the controller's previous cursor.
+  const uint8_t position[] = {uint8_t(0xB0 | page), 0x00, 0x10};
+  if (!oledTransfer(0x00, position, sizeof(position))) return false;
+  for (size_t x = 0; x < 128; x += 16) {
+    if (!oledTransfer(0x40, pixels + x, 16)) return false;
+  }
+  return true;
+}
+
+bool initOled() {
+  delay(100); // Allow the module supply and internal reset to settle.
+  for (uint8_t address = 0x3C; address <= 0x3D; ++address) {
+    Wire.beginTransmission(address);
+    if (Wire.endTransmission() == 0) {
+      oledAddress = address;
+      break;
+    }
+  }
+  if (!oledAddress) return false;
+
+  // SSD1306, 128x64, internal charge pump, normal display, page mode.
+  const uint8_t init[] = {
+    0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40,
+    0x8D, 0x14, 0x20, 0x02, 0xA1, 0xC8, 0xDA, 0x12,
+    0x81, 0x7F, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0x2E
+  };
+  if (!oledTransfer(0x00, init, sizeof(init))) return false;
+  obdCreateVirtualDisplay(&oled, 128, 64, oledFrame);
+  // Clear all eight pages BEFORE turning the display on.
+  memset(oledFrame, 0, sizeof(oledFrame));
+  memset(oledSent, 0, sizeof(oledSent));
+  for (uint8_t page = 0; page < 8; ++page) {
+    if (!oledWritePage(page, oledFrame + page * 128)) return false;
+  }
+  const uint8_t on = 0xAF;
+  if (!oledTransfer(0x00, &on, 1)) return false;
+  Serial.printf("OLED ready: 0x%02X, SSD1306 page mode, 100 kHz\n", unsigned(oledAddress));
+  return true;
+}
+
 void writeLine(uint8_t row, const char *value) {
   char line[17];
   snprintf(line, sizeof(line), "%-16.16s", value);
-  obdWriteString(&oled, 0, 0, row * 8, line, FONT_NORMAL, OBD_BLACK, 1); // OneBitDisplay 3.x uses pixel Y coordinates.
+  obdWriteString(&oled, 0, 0, row * 8, line, FONT_NORMAL, OBD_BLACK, 0); // RAM-only, Y in pixels.
 }
 
 void refreshDisplay() {
   if (!displayOK) return;
+  memset(oledFrame, 0, sizeof(oledFrame));
   char msg[32];
   if (haveTemp) snprintf(msg, sizeof(msg), "Hotend: %d C", int(curTemp));
   else snprintf(msg, sizeof(msg), "Hotend: --");
@@ -279,6 +337,18 @@ void refreshDisplay() {
   writeLine(4, msg);
   writeLine(6, fault ? "FAULT - reset" : runout ? "PET runout" :
       (editTemperature && !HEATER_COMMISSIONED) ? "Heater locked" : "Hold: start/stop");
+
+  // Update only changed pages, and stop outputs on an I2C transfer error.
+  for (uint8_t page = 0; page < 8; ++page) {
+    const size_t offset = page * 128;
+    if (memcmp(oledFrame + offset, oledSent + offset, 128) == 0) continue;
+    if (!oledWritePage(page, oledFrame + offset)) {
+      displayOK = false;
+      latchFault("OLED I2C");
+      return;
+    }
+    memcpy(oledSent + offset, oledFrame + offset, 128);
+  }
 }
 
 void setup() {
@@ -311,17 +381,14 @@ void setup() {
   encoderPrevious = (digitalRead(ENC_A) << 1) | digitalRead(ENC_B);
   attachInterrupt(digitalPinToInterrupt(ENC_A), encoderISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(ENC_B), encoderISR, CHANGE);
-  if (!Wire.begin(SDA_PIN, SCL_PIN, 400000)) {
+  if (!Wire.begin(SDA_PIN, SCL_PIN, OLED_I2C_HZ)) {
     latchFault("I2C setup");
     return;
   }
   Wire.setTimeOut(20);
-  displayOK = obdI2CInit(&oled, OLED_128x64, -1, 0, 0, 1,
-                         SDA_PIN, SCL_PIN, -1, 400000L) != OLED_NOT_FOUND;
-  Wire.setTimeOut(20);
+  displayOK = initOled();
   if (!displayOK) latchFault("OLED missing");
   if (!fault && !readTemperature()) latchFault("NTC or ADC");
-  if (displayOK) obdFill(&oled, 0x00, 1); // Clear OLED display RAM before the initial text.
   refreshDisplay();
 }
 
@@ -347,9 +414,9 @@ void loop() {
   }
   if (now - lastPrint >= 1000) {
     lastPrint = now;
-    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV target=%.0f speed=%d%% motor=%u heater=%u runout=%u fault=%s\n",
+    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV target=%.0f speed=%d%% motor=%u heater=%u runout=%u mode=%s encoderSW=%d fault=%s\n",
                   rawTemp, curTemp, ntcResistance, forwardMV, reverseMV, setTemp,
-                  motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), unsigned(runout), fault ? faultReason : "none");
+                  motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), unsigned(runout), editTemperature ? "heat" : "speed", digitalRead(ENC_SW), fault ? faultReason : "none");
   }
   delay(1); // Yield to FreeRTOS; the control schedule has no 200 ms delay.
 }
