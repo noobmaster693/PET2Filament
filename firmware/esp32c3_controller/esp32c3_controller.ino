@@ -26,7 +26,6 @@ constexpr uint32_t MOTOR_HZ = 500, HEATER_HZ = 1000;
 constexpr uint8_t PWM_BITS = 8;
 constexpr int ENCODER_EDGES_PER_STEP = 2;
 constexpr int MAX_TEMP_C = 300; // Absolute legacy cutoff, not a process target.
-constexpr bool HEATER_COMMISSIONED = false; // Verify wiring, sensor and thermal protection first.
 
 // Original thermistor parameters and PID gains; do not replace with defaults.
 constexpr double NTC_BETA_K = 3950.0;
@@ -204,7 +203,7 @@ bool readTemperature() {
 }
 
 void serviceHeater() {
-  if (!HEATER_COMMISSIONED || !heaterOn || setTemp <= 0) {
+  if (!heaterOn || setTemp <= 0) {
     ledcWrite(HEATER_PWM, 0);
     pid.SetMode(MANUAL);
     pwmOut = 0;
@@ -269,7 +268,7 @@ void serviceControls(uint32_t now) {
         editTemperature = !editTemperature;
       } else if (editTemperature) {
         if (heaterOn) heaterOff();
-        else if (!runout && HEATER_COMMISSIONED && haveTemp && setTemp > 0) heaterOn = true;
+        else if (!runout && haveTemp && setTemp > 0) heaterOn = true;
       } else {
         if (motorOn) motorOff();
         else if (!runout && motorTargetPercent > 0) motorOn = true;
@@ -349,8 +348,7 @@ void refreshDisplay() {
   snprintf(msg, sizeof(msg), "%cSpd:%3d%% %s", !editTemperature ? '>' : ' ',
            motorTargetPercent, motorOn ? "ON" : "OFF");
   writeLine(4, msg);
-  writeLine(6, fault ? "FAULT - reset" : runout ? "PET runout" :
-      (editTemperature && !HEATER_COMMISSIONED) ? "Heater locked" : "Hold: start/stop");
+  writeLine(6, fault ? "FAULT - reset" : runout ? "PET runout" : "Hold: start/stop");
 
   // Update only changed pages, and stop outputs on an I2C transfer error.
   for (uint8_t page = 0; page < 8; ++page) {
