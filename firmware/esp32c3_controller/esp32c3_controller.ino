@@ -1,5 +1,5 @@
 /*
- * PET2Filament - ESP32-C3 Super Mini, one DC motor, one hotend.
+ * PET2Filament - ESP32-C3 Super Mini, STEP/DIR driver, one hotend.
  * Heater control adapted from Victor Chew's filament-joiner (Apache-2.0);
  * see licenses/filament-joiner-Apache-2.0.txt.
  * No TimerOne, ClickEncoder, L298N or second motor in this target.
@@ -11,7 +11,15 @@
 #include <math.h>
 #include <string.h>
 
-constexpr uint8_t MOTOR_PWM = 7;
+constexpr uint8_t STEP_PIN = 7;
+constexpr uint8_t STEP_ENABLE = 8; // Active LOW; external 10k pull-up to 3.3V.
+constexpr uint16_t FULL_STEPS_PER_REV = 200; // QMot QSH4218 1.8 degrees.
+constexpr uint8_t MICROSTEPS = 8; // Must match driver jumper settings.
+constexpr float GEAR_RATIO = 1.0f; // Provisional motor revs/output rev; set after gear selection.
+constexpr uint8_t STEP_BITS = 12;
+constexpr uint32_t STEP_INITIAL_HZ = 1000;
+constexpr int MAX_RPM_TENTHS = 250, RPM_STEP_TENTHS = 5;
+constexpr float ACCEL_RPM_PER_SEC = 2.0f;
 constexpr uint8_t HEATER_PWM = 10;
 constexpr uint8_t ENC_A = 3, ENC_B = 1, ENC_SW = 4;
 constexpr uint8_t SDA_PIN = 5, SCL_PIN = 6;
@@ -22,7 +30,7 @@ constexpr uint32_t RUNOUT_DEBOUNCE_MS = 100;
 constexpr uint8_t NTC_PIN = 0, REF_DRIVE = 20, NTC_DRIVE = 21;
 constexpr double EXCITATION_MV = 3300.0; // Measure and calibrate actual GPIO high level.
 constexpr int ADC_SAMPLES = 16;
-constexpr uint32_t MOTOR_HZ = 500, HEATER_HZ = 1000;
+constexpr uint32_t HEATER_HZ = 1000;
 constexpr uint8_t PWM_BITS = 8;
 constexpr int ENCODER_EDGES_PER_STEP = 2;
 constexpr int MAX_TEMP_C = 300; // Absolute legacy cutoff, not a process target.
@@ -50,12 +58,15 @@ bool fault = false, haveTemp = false, heaterOn = false, pOnM = false;
 bool motorOn = false;
 bool runout = false;
 bool editTemperature = true;
-int motorTargetPercent = 0;
+int motorTargetTenths = 0;
+float rampRPM = 0, commandedRPM = 0;
+uint32_t stepperHz = 0, lastStepperMs = 0;
+bool stepperEnabled = false;
 const char *faultReason = "";
 double curTemp = 0, setTemp = 0, pwmOut = 0, smoothTemp = 0;
 double rawTemp = 0, forwardMV = 0, reverseMV = 0, ntcResistance = 0;
 double forwardWideMV = 0, reverseWideMV = 0;
-uint8_t motorDuty = 0;
+
 uint32_t lastTemp = 0, lastDisplay = 0, lastPrint = 0;
 uint32_t lastGoodTemp = 0;
 PID pid(&curTemp, &pwmOut, &setTemp, KP, KI, KD, P_ON_E, DIRECT);
@@ -134,9 +145,10 @@ void heaterOff() {
 }
 
 void motorOff() {
-  if (motorPwmOK) ledcWrite(MOTOR_PWM, 0);
-  else digitalWrite(MOTOR_PWM, LOW);
-  motorDuty = 0;
+  digitalWrite(STEP_ENABLE, HIGH); // Disable driver before stopping step train.
+  if (motorPwmOK) ledcWrite(STEP_PIN, 0);
+  else digitalWrite(STEP_PIN, LOW);
+  stepperEnabled = false; stepperHz = 0; rampRPM = 0; commandedRPM = 0;
   motorOn = false;
 }
 
@@ -220,17 +232,35 @@ void serviceHeater() {
 }
 
 void serviceMotor() {
-  if (!motorOn || motorTargetPercent == 0) {
-    motorOff();
+  if (!motorOn || motorTargetTenths == 0) {
+    if (stepperEnabled || motorOn) motorOff();
     return;
   }
-  const uint8_t requested = uint8_t((motorTargetPercent * 255 + 50) / 100);
-  if (requested == motorDuty) return;
-  if (!ledcWrite(MOTOR_PWM, requested)) {
-    latchFault("Motor PWM");
-    return;
+  const uint32_t now = millis();
+  const float target = motorTargetTenths / 10.0f;
+  if (!stepperEnabled) {
+    rampRPM = min(target, 0.5f);
+    lastStepperMs = now;
+  } else {
+    if (now - lastStepperMs < 100) return;
+    const float dt = min(0.25f, (now - lastStepperMs) / 1000.0f);
+    lastStepperMs = now;
+    const float change = ACCEL_RPM_PER_SEC * dt;
+    rampRPM += constrain(target - rampRPM, -change, change);
   }
-  motorDuty = requested;
+  const uint32_t wanted = uint32_t(max(1L, lroundf(rampRPM * GEAR_RATIO * FULL_STEPS_PER_REV * MICROSTEPS / 60.0f)));
+  if (wanted != stepperHz || !stepperEnabled) {
+    const uint32_t actual = ledcChangeFrequency(STEP_PIN, wanted, STEP_BITS);
+    if (!actual) { latchFault("STEP frequency"); return; }
+    stepperHz = wanted;
+    commandedRPM = actual * 60.0f / (GEAR_RATIO * FULL_STEPS_PER_REV * MICROSTEPS);
+  }
+  if (!stepperEnabled) {
+    digitalWrite(STEP_ENABLE, LOW);
+    delayMicroseconds(5);
+    if (!ledcWrite(STEP_PIN, 1U << (STEP_BITS - 1))) { latchFault("STEP output"); return; }
+    stepperEnabled = true;
+  }
 }
 
 void serviceControls(uint32_t now) {
@@ -241,9 +271,9 @@ void serviceControls(uint32_t now) {
                           (long)MAX_TEMP_C - 5L);
       if (setTemp <= 0 && heaterOn) heaterOff();
     } else {
-      motorTargetPercent = int(constrain((long)motorTargetPercent -
-          long(steps) * SPEED_STEP_PERCENT, 0L, 100L));
-      if (motorTargetPercent == 0 && motorOn) motorOff();
+      motorTargetTenths = int(constrain((long)motorTargetTenths -
+          long(steps) * RPM_STEP_TENTHS, 0L, (long)MAX_RPM_TENTHS));
+      if (motorTargetTenths == 0 && motorOn) motorOff();
     }
   }
 
@@ -271,7 +301,7 @@ void serviceControls(uint32_t now) {
         else if (!runout && haveTemp && setTemp > 0) heaterOn = true;
       } else {
         if (motorOn) motorOff();
-        else if (!runout && motorTargetPercent > 0) motorOn = true;
+        else if (!runout && motorTargetTenths > 0) motorOn = true;
       }
     }
   }
@@ -345,9 +375,11 @@ void refreshDisplay() {
   snprintf(msg, sizeof(msg), "%cTgt:%3dC %s", editTemperature ? '>' : ' ',
            int(setTemp), heaterOn ? "ON" : "OFF");
   writeLine(2, msg);
-  snprintf(msg, sizeof(msg), "%cSpd:%3d%% %s", !editTemperature ? '>' : ' ',
-           motorTargetPercent, motorOn ? "ON" : "OFF");
+  snprintf(msg, sizeof(msg), "%cRPM:%4.1f %s", !editTemperature ? '>' : ' ',
+           motorTargetTenths / 10.0f, motorOn ? "ON" : "OFF");
   writeLine(4, msg);
+  snprintf(msg, sizeof(msg), "Cmd:%4.1f rpm", commandedRPM); // Computed, not measured.
+  writeLine(5, msg);
   writeLine(6, fault ? "FAULT - reset" : runout ? "PET runout" : "Hold: start/stop");
 
   // Update only changed pages, and stop outputs on an I2C transfer error.
@@ -364,13 +396,15 @@ void refreshDisplay() {
 }
 
 void setup() {
-  digitalWrite(MOTOR_PWM, LOW);
+  digitalWrite(STEP_ENABLE, HIGH);
+  pinMode(STEP_ENABLE, OUTPUT);
+  digitalWrite(STEP_PIN, LOW);
   digitalWrite(HEATER_PWM, LOW);
-  pinMode(MOTOR_PWM, OUTPUT);
+  pinMode(STEP_PIN, OUTPUT);
   pinMode(HEATER_PWM, OUTPUT);
   Serial.begin(115200);
   pid.SetMode(MANUAL);
-  motorPwmOK = ledcAttach(MOTOR_PWM, MOTOR_HZ, PWM_BITS);
+  motorPwmOK = ledcAttach(STEP_PIN, STEP_INITIAL_HZ, STEP_BITS);
   heaterPwmOK = ledcAttach(HEATER_PWM, HEATER_HZ, PWM_BITS);
   motorOff();
   heaterOff();
@@ -426,9 +460,9 @@ void loop() {
   }
   if (now - lastPrint >= 1000) {
     lastPrint = now;
-    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV wideForward=%.1f mV wideReverse=%.1f mV target=%.0f speed=%d%% motor=%u heater=%u runout=%u mode=%s encoderSW=%d fault=%s\n",
+    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV wideForward=%.1f mV wideReverse=%.1f mV target=%.0f targetRPM=%.1f commandRPM=%.2f stepHz=%lu heater=%u runout=%u mode=%s encoderSW=%d fault=%s\n",
                   rawTemp, curTemp, ntcResistance, forwardMV, reverseMV, forwardWideMV, reverseWideMV, setTemp,
-                  motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), unsigned(runout), editTemperature ? "heat" : "speed", digitalRead(ENC_SW), fault ? faultReason : "none");
+                  motorTargetTenths / 10.0f, commandedRPM, (unsigned long)stepperHz, unsigned(pwmOut), unsigned(runout), editTemperature ? "heat" : "speed", digitalRead(ENC_SW), fault ? faultReason : "none");
   }
   delay(1); // Yield to FreeRTOS; the control schedule has no 200 ms delay.
 }
