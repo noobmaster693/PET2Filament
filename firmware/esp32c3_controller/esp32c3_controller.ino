@@ -15,7 +15,8 @@ constexpr uint8_t STEP_PIN = 7;
 constexpr uint8_t STEP_ENABLE = 8; // Active LOW; external 10k pull-up to 3.3V.
 constexpr uint16_t FULL_STEPS_PER_REV = 200; // QMot QSH4218 1.8 degrees.
 constexpr uint8_t MICROSTEPS = 8; // Must match driver jumper settings.
-constexpr float GEAR_RATIO = 1.0f; // Provisional motor revs/output rev; set after gear selection.
+constexpr uint16_t MOTOR_GEAR_TEETH = 19, OUTPUT_GEAR_TEETH = 84;
+constexpr float GEAR_RATIO = float(OUTPUT_GEAR_TEETH) / MOTOR_GEAR_TEETH; // Motor revs / output rev.
 constexpr uint8_t STEP_BITS = 12;
 constexpr uint32_t STEP_INITIAL_HZ = 1000;
 constexpr int MAX_RPM_TENTHS = 250, RPM_STEP_TENTHS = 5;
