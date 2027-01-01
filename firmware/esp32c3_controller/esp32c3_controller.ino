@@ -12,6 +12,10 @@
 #include <string.h>
 
 constexpr uint8_t MOTOR_PWM = 7;
+constexpr uint8_t HALL_PIN = 8; // Active-low, 3.3V logic only.
+constexpr uint16_t MAGNETS_PER_REV = 12;
+constexpr int MAX_RPM_TENTHS = 250, RPM_STEP_TENTHS = 5;
+constexpr float RPM_KP = 5.0f, RPM_KI = 2.0f, RPM_FEEDFORWARD_MAX = 25.0f;
 constexpr uint8_t HEATER_PWM = 10;
 constexpr uint8_t ENC_A = 3, ENC_B = 1, ENC_SW = 4;
 constexpr uint8_t SDA_PIN = 5, SCL_PIN = 6;
@@ -49,7 +53,30 @@ bool motorPwmOK = false, heaterPwmOK = false, displayOK = false;
 bool fault = false, haveTemp = false, heaterOn = false, pOnM = false;
 bool motorOn = false;
 bool runout = false;
-bool editTemperature = true;
+uint8_t editMode = 0; // 0=heat, 1=RPM, 2=manual PWM
+bool motorClosedLoop = true, rpmValid = false, tracking = false;
+int motorTargetTenths = 0;
+float actualRPM = 0, rpmIntegral = 0;
+uint32_t motorStartedMs = 0, rampAtMs = 0, lastRegulatedPulse = 0, lastMeasuredPulse = 0;
+portMUX_TYPE hallMux = portMUX_INITIALIZER_UNLOCKED;
+volatile uint32_t hallPulses = 0, hallLastUs = 0, hallPeriodUs = 0;
+void ARDUINO_ISR_ATTR hallISR() {
+  const uint32_t now = micros();
+  portENTER_CRITICAL_ISR(&hallMux);
+  const uint32_t elapsed = now - hallLastUs;
+  if (hallPulses == 0 || elapsed >= 20000U) {
+    hallPeriodUs = hallPulses ? elapsed : 0;
+    hallLastUs = now;
+    ++hallPulses;
+  }
+  portEXIT_CRITICAL_ISR(&hallMux);
+}
+void resetHall() {
+  portENTER_CRITICAL(&hallMux);
+  hallPulses = 0; hallLastUs = 0; hallPeriodUs = 0;
+  portEXIT_CRITICAL(&hallMux);
+  rpmValid = false; actualRPM = 0; lastMeasuredPulse = 0; lastRegulatedPulse = 0;
+}
 int motorTargetPercent = 0;
 const char *faultReason = "";
 double curTemp = 0, setTemp = 0, pwmOut = 0, smoothTemp = 0;
@@ -138,6 +165,8 @@ void motorOff() {
   else digitalWrite(MOTOR_PWM, LOW);
   motorDuty = 0;
   motorOn = false;
+  tracking = false;
+  rpmIntegral = 0;
 }
 
 // A disconnected optional sensor is intentionally treated as no runout.
@@ -219,31 +248,76 @@ void serviceHeater() {
     latchFault("Heater PWM");
 }
 
-void serviceMotor() {
-  if (!motorOn || motorTargetPercent == 0) {
-    motorOff();
-    return;
-  }
-  const uint8_t requested = uint8_t((motorTargetPercent * 255 + 50) / 100);
+void setMotorDuty(uint8_t requested) {
   if (requested == motorDuty) return;
-  if (!ledcWrite(MOTOR_PWM, requested)) {
-    latchFault("Motor PWM");
+  if (!ledcWrite(MOTOR_PWM, requested)) { latchFault("Motor PWM"); return; }
+  motorDuty = requested;
+}
+
+void serviceMotor() {
+  const uint32_t now = millis();
+  uint32_t count, lastUs, periodUs;
+  portENTER_CRITICAL(&hallMux);
+  count = hallPulses; lastUs = hallLastUs; periodUs = hallPeriodUs;
+  portEXIT_CRITICAL(&hallMux);
+  const uint32_t ageUs = micros() - lastUs;
+  const uint32_t validAgeUs = periodUs > 10000000U ? 30000000U : max(uint32_t(2000000), periodUs * 3U);
+  if (count != lastMeasuredPulse && periodUs && ageUs <= validAgeUs) {
+    const float measured = 60000000.0f / (float(MAGNETS_PER_REV) * periodUs);
+    actualRPM = rpmValid ? actualRPM * 0.65f + measured * 0.35f : measured;
+    rpmValid = true; lastMeasuredPulse = count;
+  }
+  if (!periodUs || ageUs > validAgeUs) { actualRPM = 0; rpmValid = false; }
+  if (!motorOn) return;
+  if (!motorClosedLoop) { // Explicit manual fallback; never automatic on feedback loss.
+    if (!motorTargetPercent) { motorOff(); return; }
+    setMotorDuty(uint8_t((motorTargetPercent * 255 + 50) / 100));
     return;
   }
-  motorDuty = requested;
+  if (!motorTargetTenths) { motorOff(); return; }
+  const float target = motorTargetTenths / 10.0f;
+  const float ff = constrain(255.0f * target / RPM_FEEDFORWARD_MAX, 0.0f, 255.0f);
+  if (!tracking) {
+    resetHall();
+    tracking = true; motorStartedMs = rampAtMs = now; rpmIntegral = 0;
+    setMotorDuty(uint8_t(max(45.0f, ff)));
+    return;
+  }
+  const uint32_t timeoutMs = uint32_t(constrain(180000.0f / (target * MAGNETS_PER_REV) + 2000.0f, 5000.0f, 30000.0f));
+  if ((!count && now - motorStartedMs > timeoutMs) ||
+      (count && ageUs / 1000U > timeoutMs)) {
+    latchFault("Hall/stall");
+    return;
+  }
+  if (!rpmValid) {
+    if (now - rampAtMs >= 300) {
+      rampAtMs = now; setMotorDuty(uint8_t(min(255, int(motorDuty) + 5)));
+    }
+    return;
+  }
+  if (count == lastRegulatedPulse) return;
+  lastRegulatedPulse = count;
+  const float error = target - actualRPM;
+  const float dt = min(3.0f, periodUs / 1000000.0f);
+  const float candidate = constrain(rpmIntegral + RPM_KI * error * dt, -255.0f, 255.0f);
+  const float output = ff + RPM_KP * error + candidate;
+  if ((output <= 255.0f || error < 0.0f) && (output >= 0.0f || error > 0.0f)) rpmIntegral = candidate;
+  setMotorDuty(uint8_t(lroundf(constrain(ff + RPM_KP * error + rpmIntegral, 0.0f, 255.0f))));
 }
 
 void serviceControls(uint32_t now) {
   const int32_t steps = takeEncoderSteps();
   if (steps) {
-    if (editTemperature) {
+    if (editMode == 0) {
       setTemp = constrain((long)setTemp - long(steps) * 5L, 0L,
                           (long)MAX_TEMP_C - 5L);
       if (setTemp <= 0 && heaterOn) heaterOff();
+    } else if (editMode == 1) {
+      motorTargetTenths = int(constrain((long)motorTargetTenths - long(steps) * RPM_STEP_TENTHS, 0L, (long)MAX_RPM_TENTHS));
+      if (!motorTargetTenths && motorOn && motorClosedLoop) motorOff();
     } else {
-      motorTargetPercent = int(constrain((long)motorTargetPercent -
-          long(steps) * SPEED_STEP_PERCENT, 0L, 100L));
-      if (motorTargetPercent == 0 && motorOn) motorOff();
+      motorTargetPercent = int(constrain((long)motorTargetPercent - long(steps) * SPEED_STEP_PERCENT, 0L, 100L));
+      if (!motorTargetPercent && motorOn && !motorClosedLoop) motorOff();
     }
   }
 
@@ -265,13 +339,17 @@ void serviceControls(uint32_t now) {
     } else if (pressed) {
       pressed = false;
       if (now - pressedAt < LONG_PRESS_MS) {
-        editTemperature = !editTemperature;
-      } else if (editTemperature) {
+        if (motorOn) editMode = editMode == 0 ? (motorClosedLoop ? 1 : 2) : 0;
+        else editMode = (editMode + 1) % 3;
+      } else if (editMode == 0) {
         if (heaterOn) heaterOff();
         else if (!runout && haveTemp && setTemp > 0) heaterOn = true;
       } else {
         if (motorOn) motorOff();
-        else if (!runout && motorTargetPercent > 0) motorOn = true;
+        else if (!runout && ((editMode == 1 && motorTargetTenths > 0) ||
+                            (editMode == 2 && motorTargetPercent > 0))) {
+          motorClosedLoop = editMode == 1; motorOn = true;
+        }
       }
     }
   }
@@ -342,12 +420,18 @@ void refreshDisplay() {
   if (haveTemp) snprintf(msg, sizeof(msg), "Hotend: %d C", int(curTemp));
   else snprintf(msg, sizeof(msg), "Hotend: --");
   writeLine(0, msg);
-  snprintf(msg, sizeof(msg), "%cTgt:%3dC %s", editTemperature ? '>' : ' ',
+  snprintf(msg, sizeof(msg), "%cTgt:%3dC %s", editMode == 0 ? '>' : ' ',
            int(setTemp), heaterOn ? "ON" : "OFF");
   writeLine(2, msg);
-  snprintf(msg, sizeof(msg), "%cSpd:%3d%% %s", !editTemperature ? '>' : ' ',
-           motorTargetPercent, motorOn ? "ON" : "OFF");
+  const bool showRPM = editMode == 1 || (editMode == 0 && motorClosedLoop);
+  if (showRPM) snprintf(msg, sizeof(msg), "%cRPM:%4.1f %s", editMode == 1 ? '>' : ' ',
+                        motorTargetTenths / 10.0f, motorOn ? "ON" : "OFF");
+  else snprintf(msg, sizeof(msg), "%cPWM:%3d%% %s", editMode == 2 ? '>' : ' ',
+                motorTargetPercent, motorOn ? "ON" : "OFF");
   writeLine(4, msg);
+  if (rpmValid) snprintf(msg, sizeof(msg), "Now:%4.1f %3u%%", actualRPM, unsigned(motorDuty)*100U/255U);
+  else snprintf(msg, sizeof(msg), "Now: --  %3u%%", unsigned(motorDuty)*100U/255U);
+  writeLine(5, msg);
   writeLine(6, fault ? "FAULT - reset" : runout ? "PET runout" : "Hold: start/stop");
 
   // Update only changed pages, and stop outputs on an I2C transfer error.
@@ -390,6 +474,8 @@ void setup() {
   pinMode(ENC_B, INPUT_PULLUP);
   pinMode(ENC_SW, INPUT_PULLUP);
   pinMode(RUNOUT_PIN, INPUT_PULLUP);
+  pinMode(HALL_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(HALL_PIN), hallISR, FALLING);
   encoderPrevious = (digitalRead(ENC_A) << 1) | digitalRead(ENC_B);
   attachInterrupt(digitalPinToInterrupt(ENC_A), encoderISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(ENC_B), encoderISR, CHANGE);
@@ -426,9 +512,9 @@ void loop() {
   }
   if (now - lastPrint >= 1000) {
     lastPrint = now;
-    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV wideForward=%.1f mV wideReverse=%.1f mV target=%.0f speed=%d%% motor=%u heater=%u runout=%u mode=%s encoderSW=%d fault=%s\n",
+    Serial.printf("T=%.2f C filtered=%.0f R=%.1f ohm NTC forward=%.1f mV reverse=%.1f mV wideForward=%.1f mV wideReverse=%.1f mV target=%.0f targetRPM=%.1f actualRPM=%.2f rpmValid=%u manualPWM=%d%% motor=%u heater=%u runout=%u mode=%s encoderSW=%d hallLevel=%d hallPulses=%lu fault=%s\n",
                   rawTemp, curTemp, ntcResistance, forwardMV, reverseMV, forwardWideMV, reverseWideMV, setTemp,
-                  motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), unsigned(runout), editTemperature ? "heat" : "speed", digitalRead(ENC_SW), fault ? faultReason : "none");
+                  motorTargetTenths / 10.0f, actualRPM, unsigned(rpmValid), motorTargetPercent, unsigned(motorDuty), unsigned(pwmOut), unsigned(runout), editMode == 0 ? "heat" : editMode == 1 ? "rpm" : "pwm", digitalRead(ENC_SW), digitalRead(HALL_PIN), (unsigned long)hallPulses, fault ? faultReason : "none");
   }
   delay(1); // Yield to FreeRTOS; the control schedule has no 200 ms delay.
 }
